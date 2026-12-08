@@ -7,6 +7,10 @@ on:
         description: "MinIO release tag (for example RELEASE.2025-04-22T22-12-26Z)"
         required: true
         default: "RELEASE.2025-04-22T22-12-26Z"
+      mc_version:
+        description: "mc release tag (for example RELEASE.2025-04-16T18-13-26Z)"
+        required: true
+        default: "RELEASE.2025-04-16T18-13-26Z"
       push_cnb:
         description: "Also push to docker.cnb.cool (requires CNB_USERNAME and CNB_TOKEN secrets)"
         required: false
@@ -39,16 +43,27 @@ jobs:
           echo "revision=${revision}" >> "$GITHUB_OUTPUT"
           echo "source revision: ${revision}"
 
+      - name: Check out mc source
+        env:
+          MC_VERSION: ${{ inputs.mc_version }}
+        run: |
+          git clone --depth 1 --branch "$MC_VERSION" \
+            https://github.com/minio/mc.git mc-src
+          echo "mc source revision: $(git -C mc-src rev-parse HEAD)"
+
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
           go-version: "1.24.2"
-          cache-dependency-path: src/go.sum
+          cache-dependency-path: |
+            src/go.sum
+            mc-src/go.sum
 
       - name: Build static binaries
         env:
           VERSION: ${{ inputs.version }}
-        run: bash build/build-image.sh "$VERSION" src src/dist
+          MC_VERSION: ${{ inputs.mc_version }}
+        run: bash build/build-image.sh "$VERSION" "$MC_VERSION" src mc-src src/dist
 
       - name: Prepare Dockerfile
         run: cp build/Dockerfile src/Dockerfile.art
@@ -109,6 +124,7 @@ jobs:
           tags: ${{ steps.tags.outputs.tags }}
           build-args: |
             MINIO_VERSION=${{ inputs.version }}
+            MC_VERSION=${{ inputs.mc_version }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ steps.source.outputs.revision }}
@@ -124,6 +140,8 @@ jobs:
       - name: Smoke test amd64 image
         env:
           IMAGE: ${{ steps.tags.outputs.ghcr }}
+          VERSION: ${{ inputs.version }}
+          MC_VERSION: ${{ inputs.mc_version }}
         run: |
           set -euo pipefail
           docker pull --platform linux/amd64 "$IMAGE"
@@ -144,4 +162,9 @@ jobs:
           curl -fsS http://127.0.0.1:19001/ >/dev/null
           curl -fsS http://127.0.0.1:19000/minio/v2/metrics/cluster \
             | python3 -c 'import sys; sys.exit(0 if b"minio_cluster_capacity_usable_free_bytes" in sys.stdin.buffer.read() else 1)'
-          echo "MinIO health, Console and Prometheus metrics verified"
+          # Keep the official image's operational surface: shell, curl, mc and
+          # the docker-entrypoint.sh argument handling.
+          docker exec minio-smoke /bin/sh -c 'curl -fsS http://127.0.0.1:9000/minio/health/live' >/dev/null
+          docker exec minio-smoke /usr/bin/mc --version | grep -F "RELEASE.${MC_VERSION#RELEASE.}"
+          docker exec minio-smoke /usr/bin/minio --version | grep -F "RELEASE.${VERSION#RELEASE.}"
+          echo "MinIO health, Console, metrics, shell, curl and mc verified"

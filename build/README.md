@@ -21,12 +21,15 @@ Requirements: Go 1.24.2 or newer, git, and Python 3.
 ```bash
 git clone --depth 1 --branch RELEASE.2025-04-22T22-12-26Z \
   https://github.com/minio/minio.git src
-bash build/build-image.sh RELEASE.2025-04-22T22-12-26Z src src/dist
+git clone --depth 1 --branch RELEASE.2025-04-16T18-13-26Z \
+  https://github.com/minio/mc.git mc-src
+bash build/build-image.sh RELEASE.2025-04-22T22-12-26Z \
+  RELEASE.2025-04-16T18-13-26Z src mc-src src/dist
 ```
 
-The script writes `src/dist/minio-amd64`, `src/dist/minio-arm64`, and
-`SHA256SUMS`. It refuses to continue if the release tag is missing from the
-binaries.
+The script writes `src/dist/minio-amd64`, `minio-arm64`, `mc-amd64`,
+`mc-arm64`, the mc license and `SHA256SUMS`. It refuses to continue if a
+release tag is missing from the binaries.
 
 ## Image
 
@@ -36,19 +39,29 @@ docker buildx build \
   --platform linux/amd64,linux/arm64 \
   -f src/Dockerfile.art \
   --build-arg MINIO_VERSION=RELEASE.2025-04-22T22-12-26Z \
+  --build-arg MC_VERSION=RELEASE.2025-04-16T18-13-26Z \
   -t ghcr.io/pedoc/minio:RELEASE.2025-04-22T22-12-26Z \
   --push src
 ```
 
-The runtime stage is `gcr.io/distroless/static-debian12`; the image has no
-shell. The entrypoint is `/usr/bin/minio`, so compose/Kubernetes commands must
-supply `server /data ...` as arguments (`args` in Kubernetes, not `command`).
+The runtime stage is `registry.access.redhat.com/ubi9/ubi-minimal`, matching
+the RHEL family used by the official image. It provides `/bin/sh`, coreutils
+and `curl`; `/usr/bin/mc` is bundled as in the official image. The entrypoint
+is the upstream `dockerscripts/docker-entrypoint.sh`, so both
+`docker run image server /data` and `docker run image minio server /data`
+work. In Kubernetes use `args:` (not `command:`) for `server /data ...`,
+because `command` replaces the entrypoint script.
+
+The only operational difference from the official image is that
+`/sbin/nologin` is absent from `ubi-minimal`; the entrypoint references it
+only when `MINIO_USERNAME`/`MINIO_GROUPNAME` are set, which this deployment
+does not use.
 
 ## GitHub Actions
 
 The workflow `.github/workflows/build-image.yml` builds and pushes to GHCR.
 Run it from **Actions → Build MinIO image → Run workflow** and enter the
-release tag.
+MinIO and mc release tags.
 
 GHCR packages are private by default. To allow anonymous pulls, open the
 package settings and change its visibility to public.
@@ -60,7 +73,8 @@ dispatching the workflow. The CNB image path is
 
 ## License
 
-MinIO is licensed under AGPL-3.0-or-later. The image contains the upstream
-`LICENSE` file under `/licenses/minio/LICENSE`. The corresponding source is
-the upstream tag named in the image version; this repository contains the
-build recipe and any local modifications.
+MinIO and mc are licensed under AGPL-3.0-or-later. The image contains the
+upstream `LICENSE` files under `/licenses/minio/LICENSE` and
+`/licenses/mc/LICENSE`. The corresponding source is the upstream tags named
+in the image version labels; this repository contains the build recipe and
+any local modifications.
