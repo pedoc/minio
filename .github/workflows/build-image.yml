@@ -143,5 +143,5 @@ jobs:
           curl -fsS http://127.0.0.1:19000/minio/health/live
           curl -fsS http://127.0.0.1:19001/ >/dev/null
           curl -fsS http://127.0.0.1:19000/minio/v2/metrics/cluster \
-            | rg -q minio_cluster_capacity_usable_free_bytes
+            | python3 -c 'import sys; sys.exit(0 if b"minio_cluster_capacity_usable_free_bytes" in sys.stdin.buffer.read() else 1)'
           echo "MinIO health, Console and Prometheus metrics verified"
