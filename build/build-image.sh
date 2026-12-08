@@ -40,9 +40,20 @@ for arch in amd64 arm64; do
     )
 done
 
-# Refuse to publish a binary that lost its release stamp.
+# Refuse to publish a binary that lost its release stamp. Use Python instead
+# of grep/ripgrep: the latter is not installed on every GitHub runner image.
 for arch in amd64 arm64; do
-    if ! rg -a -F -q "RELEASE.${version_date}" "${out_dir}/minio-${arch}"; then
+    if ! python3 - "${out_dir}/minio-${arch}" "RELEASE.${version_date}" <<'PY'
+import sys
+
+path, needle = sys.argv[1], sys.argv[2].encode()
+with open(path, "rb") as stream:
+    while chunk := stream.read(1 << 20):
+        if needle in chunk:
+            raise SystemExit(0)
+raise SystemExit(1)
+PY
+    then
         echo "release tag missing from ${out_dir}/minio-${arch}" >&2
         exit 1
     fi

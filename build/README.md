@@ -16,7 +16,7 @@ architectures from source.
 
 ## Build
 
-Requirements: Go 1.24.2 or newer, git, and ripgrep.
+Requirements: Go 1.24.2 or newer, git, and Python 3.
 
 ```bash
 git clone --depth 1 --branch RELEASE.2025-04-22T22-12-26Z \
