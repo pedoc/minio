@@ -1,0 +1,147 @@
+name: Build MinIO image
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "MinIO release tag (for example RELEASE.2025-04-22T22-12-26Z)"
+        required: true
+        default: "RELEASE.2025-04-22T22-12-26Z"
+      push_cnb:
+        description: "Also push to docker.cnb.cool (requires CNB_USERNAME and CNB_TOKEN secrets)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: minio-image-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out build files
+        uses: actions/checkout@v4
+
+      - name: Check out MinIO source
+        id: source
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          git clone --depth 1 --branch "$VERSION" \
+            https://github.com/minio/minio.git src
+          revision="$(git -C src rev-parse HEAD)"
+          echo "revision=${revision}" >> "$GITHUB_OUTPUT"
+          echo "source revision: ${revision}"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.2"
+          cache-dependency-path: src/go.sum
+
+      - name: Build static binaries
+        env:
+          VERSION: ${{ inputs.version }}
+        run: bash build/build-image.sh "$VERSION" src src/dist
+
+      - name: Prepare Dockerfile
+        run: cp build/Dockerfile src/Dockerfile.art
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check CNB credentials
+        if: ${{ inputs.push_cnb }}
+        env:
+          CNB_USERNAME: ${{ secrets.CNB_USERNAME }}
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: |
+          test -n "$CNB_USERNAME" || { echo "CNB_USERNAME secret is missing"; exit 1; }
+          test -n "$CNB_TOKEN" || { echo "CNB_TOKEN secret is missing"; exit 1; }
+
+      - name: Log in to CNB
+        if: ${{ inputs.push_cnb }}
+        uses: docker/login-action@v3
+        with:
+          registry: docker.cnb.cool
+          username: ${{ secrets.CNB_USERNAME }}
+          password: ${{ secrets.CNB_TOKEN }}
+
+      - name: Compute image tags
+        id: tags
+        env:
+          VERSION: ${{ inputs.version }}
+          PUSH_CNB: ${{ inputs.push_cnb }}
+        run: |
+          owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          ghcr_ref="ghcr.io/${owner}/minio:${VERSION}"
+          tags="${ghcr_ref}"
+          if [ "${PUSH_CNB}" = "true" ]; then
+            tags="${tags}"$'\n'"docker.cnb.cool/pedoc/public/minio:${VERSION}"
+          fi
+          {
+            echo "ghcr=${ghcr_ref}"
+            echo "tags<<EOF"
+            echo "${tags}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: src
+          file: src/Dockerfile.art
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          build-args: |
+            MINIO_VERSION=${{ inputs.version }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.source.outputs.revision }}
+            org.opencontainers.image.version=${{ inputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Inspect published manifest
+        env:
+          IMAGE: ${{ steps.tags.outputs.ghcr }}
+        run: docker buildx imagetools inspect "$IMAGE"
+
+      - name: Smoke test amd64 image
+        env:
+          IMAGE: ${{ steps.tags.outputs.ghcr }}
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/amd64 "$IMAGE"
+          docker run -d --rm --name minio-smoke \
+            -p 19000:9000 -p 19001:9001 \
+            -e MINIO_ROOT_USER=minio-smoke \
+            -e MINIO_ROOT_PASSWORD=minio-smoke-pass \
+            -e MINIO_PROMETHEUS_AUTH_TYPE=public \
+            "$IMAGE" server /data --console-address ":9001"
+          trap 'docker stop minio-smoke >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:19000/minio/health/live >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:19000/minio/health/live
+          curl -fsS http://127.0.0.1:19001/ >/dev/null
+          curl -fsS http://127.0.0.1:19000/minio/v2/metrics/cluster \
+            | rg -q minio_cluster_capacity_usable_free_bytes
+          echo "MinIO health, Console and Prometheus metrics verified"
